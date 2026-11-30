@@ -13,7 +13,7 @@
 //!
 //! - **`WordPress`**: /wp-admin/, /wp-content/, /xmlrpc.php
 //! - **Database**: /phpmyadmin/, /mysql/, /adminer.php
-//! - **Admin panels**: /admin/, /administrator/, /manager/html
+//! - **Admin panels**: /admin/ (à la racine seulement : `/api/v1/admin/` est une API légitime), /administrator/, /manager/html
 //! - **Config files**: /.env, /.git/config, /web.config, composer.json
 //! - **Backups**: /backup.sql, /database.sql.gz, /site.tar.gz
 //! - **Sensitive**: phpinfo.php, config.php, .htaccess
@@ -64,7 +64,7 @@ use std::sync::Arc;
 /// Suspicious path patterns (compiled once)
 static SUSPICIOUS_PATH_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(
-        r"(?i)(/admin/|/admin$|wp-admin|phpmyadmin|administrator|manager/html|\.env|\.git|web\.config|backup\.sql|\.tar\.gz|config\.php|phpinfo\.php|adminer\.php|\.htaccess|composer\.json|package\.json|/config/)"
+        r"(?i)(^/admin(?:/|$)|wp-admin|phpmyadmin|administrator|manager/html|\.env|\.git|web\.config|backup\.sql|\.tar\.gz|config\.php|phpinfo\.php|adminer\.php|\.htaccess|composer\.json|package\.json|/config/)"
     )
     .unwrap()
 });
@@ -276,6 +276,37 @@ mod tests {
             .iter()
             .any(|s| matches!(s.variant, SignalVariant::VulnerabilityScan));
         assert!(has_scan);
+    }
+
+    /// `/admin` n'est suspect qu'à la racine : une API REST qui expose
+    /// `/api/v1/admin/…` à ses utilisateurs authentifiés ne doit pas valoir
+    /// un signal `VulnerabilityScan` à chaque clic (faux positif observé sur
+    /// news.nethttp.net, 2026-11-30 : score 100 → 0 en une minute).
+    #[tokio::test]
+    async fn test_admin_only_suspicious_at_root() {
+        let detector = ScanDetector::new();
+
+        for path in ["/admin", "/admin/", "/Admin/login.php"] {
+            let result = detector
+                .analyze(&create_context("192.168.1.100", path))
+                .await;
+            assert!(result.suspicious, "{path} doit être détecté comme scan");
+        }
+
+        for path in [
+            "/api/v1/admin/tableau-de-bord",
+            "/api/v1/admin/utilisateurs?page=1",
+            "/app/admin/sources",
+        ] {
+            let result = detector
+                .analyze(&create_context("192.168.1.200", path))
+                .await;
+            assert!(
+                !result.suspicious,
+                "{path} ne doit pas être détecté comme scan"
+            );
+            assert!(result.signals.is_empty());
+        }
     }
 
     #[tokio::test]
